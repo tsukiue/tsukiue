@@ -112,7 +112,7 @@ func Connect(args []string) (retErr error) {
 		return addressErr
 	}
 
-	client, err := tsukiuessh.CreateClient(*identityPtr, user, host, port)
+	client, err := tsukiuessh.CreateClient(context.Background(), *identityPtr, user, host, port)
 
 	if err != nil {
 		return fmt.Errorf("SSH connection failed: %w", err)

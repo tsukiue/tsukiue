@@ -283,7 +283,6 @@ func dialWithContext(
 			<-slots
 		}()
 
-		// 在这里执行 client.Dial()
 		// 在这里通过 select 移交结果或清理连接
 		ch, req, err := openDirectTCPIP(client, localConn, remoteAddr)
 

@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -68,4 +70,225 @@ func TestWaitStoppedTimeout(t *testing.T) {
 			t.Errorf("WaitStopped took %v, want 5s", elapsed)
 		}
 	})
+}
+
+func TestHandleConnectCreateValidation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	router, err := New(cancel).NewRouter()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name        string
+		params      json.RawMessage
+		wantErrCode ipc.RPCErrorCode
+		wantErrMsg  string
+	}{
+		{
+			name:   "valid hostname",
+			params: json.RawMessage(`{"user":"root","host":"example.com","port":22}`),
+		},
+		{
+			name:   "valid ipv4 and min port",
+			params: json.RawMessage(`{"user":"ubuntu","host":"127.0.0.1","port":1}`),
+		},
+		{
+			name:   "valid ipv6 and max port",
+			params: json.RawMessage(`{"user":"admin","host":"::1","port":65535}`),
+		},
+		{
+			name:        "nil params",
+			params:      nil,
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "params must not be empty",
+		},
+		{
+			name:        "whitespace params",
+			params:      json.RawMessage("   \t\n "),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "params must not be empty",
+		},
+		{
+			name:        "null params",
+			params:      json.RawMessage(`null`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "params must not be empty",
+		},
+		{
+			name:        "non-object params",
+			params:      json.RawMessage(`["root","127.0.0.1",22]`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid params",
+		},
+		{
+			name:        "malformed json",
+			params:      json.RawMessage(`{"user":"root"`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid params",
+		},
+		{
+			name:        "missing all fields",
+			params:      json.RawMessage(`{}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: user, host, port",
+		},
+		{
+			name:        "missing user",
+			params:      json.RawMessage(`{"host":"example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: user",
+		},
+		{
+			name:        "missing host",
+			params:      json.RawMessage(`{"user":"root","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: host",
+		},
+		{
+			name:        "missing port",
+			params:      json.RawMessage(`{"user":"root","host":"example.com"}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: port",
+		},
+		{
+			name:        "null user field",
+			params:      json.RawMessage(`{"user":null,"host":"example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: user",
+		},
+		{
+			name:        "null host field",
+			params:      json.RawMessage(`{"user":"root","host":null,"port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: host",
+		},
+		{
+			name:        "null port field",
+			params:      json.RawMessage(`{"user":"root","host":"example.com","port":null}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "missing required params: port",
+		},
+		{
+			name:        "wrong port type string",
+			params:      json.RawMessage(`{"user":"root","host":"example.com","port":"22"}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid params",
+		},
+		{
+			name:        "wrong port type float",
+			params:      json.RawMessage(`{"user":"root","host":"example.com","port":22.5}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid params",
+		},
+		{
+			name:        "wrong user type",
+			params:      json.RawMessage(`{"user":123,"host":"example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid params",
+		},
+		{
+			name:        "empty user",
+			params:      json.RawMessage(`{"user":"","host":"example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid user",
+		},
+		{
+			name:        "user with whitespace",
+			params:      json.RawMessage(`{"user":"ro ot","host":"example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid user",
+		},
+		{
+			name:        "user with control char",
+			params:      json.RawMessage(`{"user":"root\u0000","host":"example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid user",
+		},
+		{
+			name:        "empty host",
+			params:      json.RawMessage(`{"user":"root","host":"","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid host",
+		},
+		{
+			name:        "invalid ip host",
+			params:      json.RawMessage(`{"user":"root","host":"999.999.999.999","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid host",
+		},
+		{
+			name:        "invalid hostname",
+			params:      json.RawMessage(`{"user":"root","host":"-bad.example.com","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid host",
+		},
+		{
+			name:        "host with port",
+			params:      json.RawMessage(`{"user":"root","host":"127.0.0.1:22","port":22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid host",
+		},
+		{
+			name:        "port zero",
+			params:      json.RawMessage(`{"user":"root","host":"example.com","port":0}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid port",
+		},
+		{
+			name:        "negative port",
+			params:      json.RawMessage(`{"user":"root","host":"example.com","port":-22}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid port",
+		},
+		{
+			name:        "port out of range",
+			params:      json.RawMessage(`{"user":"root","host":"example.com","port":65536}`),
+			wantErrCode: ipc.ErrCodeInvalidParams,
+			wantErrMsg:  "invalid port",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, _ := router.Dispatch(ctx, ipc.Request{
+				ID:     "connect-1",
+				Method: "daemon.connection.connect",
+				Params: tt.params,
+			})
+
+			if tt.wantErrCode == "" {
+				if resp.Error != nil {
+					t.Fatalf("unexpected error: %+v", resp.Error)
+				}
+				return
+			}
+
+			if resp.Error == nil {
+				t.Fatalf("expected error %q, got success result %s", tt.wantErrCode, string(resp.Result))
+			}
+
+			if resp.Error.Code != tt.wantErrCode {
+				t.Errorf("error code = %q, want %q (message: %q)", resp.Error.Code, tt.wantErrCode, resp.Error.Message)
+			}
+
+			if tt.wantErrMsg != "" && !strings.Contains(resp.Error.Message, tt.wantErrMsg) {
+				t.Errorf("error message = %q, want substring %q", resp.Error.Message, tt.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestHandleConnectCreateUninitializedDaemon(t *testing.T) {
+	var d *Daemon
+	if _, rpcErr := d.HandleConnectCreate(t.Context(), json.RawMessage(`{"user":"root","host":"127.0.0.1","port":22}`)); rpcErr == nil || rpcErr.Code != ipc.ErrCodeInternal {
+		t.Fatalf("expected internal error for nil daemon, got %+v", rpcErr)
+	}
+
+	emptyDaemon := &Daemon{}
+	if _, rpcErr := emptyDaemon.HandleConnectCreate(t.Context(), json.RawMessage(`{"user":"root","host":"127.0.0.1","port":22}`)); rpcErr == nil || rpcErr.Code != ipc.ErrCodeInternal {
+		t.Fatalf("expected internal error for nil connection manager, got %+v", rpcErr)
+	}
 }

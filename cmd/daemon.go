@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strconv"
 	"syscall"
+	"time"
 	"tsukiue/internal/buildinfo"
 	"tsukiue/internal/daemon"
 	"tsukiue/internal/format"
@@ -38,84 +39,19 @@ var daemonStartCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the background daemon",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		held, err := daemon.IsLocked()
+		log.Debug("Ensuring daemon is running")
+
+		started, err := daemon.EnsureRunning(cmd.Context())
 		if err != nil {
-			log.Error("Failed to check daemon lock", "err", err)
-			return fmt.Errorf("failed to check daemon lock: %w", err)
-		}
-
-		// 如果 daemon 已经存在 退出
-		if held {
-			log.Debug("Daemon lock is already held, attempting handshake...")
-			if err := daemon.WaitReady(cmd.Context()); err != nil {
-				log.Error("Failed to handshake with existing daemon", "err", err)
-				return fmt.Errorf("daemon lock is held, but handshake failed: %w", err)
-			}
-
-			log.Info("Daemon is already running")
-			log.Info("You can use:\n\ttsukiue daemon attach\tto attach the daemon\n\ttsukiue daemon status\tto check the daemon status\n\ttsukiue daemon stop  \tto stop the background daemon")
-			return nil
-		}
-
-		log.Debug("Starting daemon...")
-		executable, err := os.Executable()
-
-		if err != nil {
-			log.Error("Failed to obtain the executable file path", "err", err)
-			return fmt.Errorf("failed to obtain the executable file path: %w", err)
-		}
-
-		log.Debug(
-			"Resolved executable path",
-			"executable", executable,
-		)
-
-		processCmd := exec.Command(executable, "daemon", "serve")
-
-		daemon.ConfigureProcess(processCmd)
-
-		err = processCmd.Start()
-
-		if err != nil {
-			log.Error("Failed to run daemon", "err", err)
-			return fmt.Errorf("failed to run daemon serve: %w", err)
-		}
-
-		processId := processCmd.Process.Pid
-
-		log.Debug(
-			"Daemon process spawned",
-			"pid", processId,
-		)
-
-		// 等待新启动的 daemon 完成 IPC handshake 就绪
-		log.Debug("Waiting for daemon to become ready...")
-		if readyErr := daemon.WaitReady(cmd.Context()); readyErr != nil {
-			log.Error("Failed to handshake with newly started daemon", "err", readyErr)
-			err := fmt.Errorf("daemon handshake failed: %w", readyErr)
-
-			killErr := processCmd.Process.Kill()
-			if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
-				log.Error("Failed to kill the daemon", "err", killErr)
-				return errors.Join(err, fmt.Errorf("failed to kill the daemon: %w", killErr))
-			}
-
-			var exitErr *exec.ExitError
-			if waitErr := processCmd.Wait(); waitErr != nil && !errors.As(waitErr, &exitErr) {
-				log.Error("Failed to wait for killed daemon process", "err", waitErr)
-				return errors.Join(err, fmt.Errorf("failed to wait for daemon exit: %w", waitErr))
-			}
-
 			return err
 		}
 
-		if err := processCmd.Process.Release(); err != nil {
-			log.Warn(
-				"Failed to release daemon process handle",
-				"error", err,
-			)
-		} else {
-			log.Debug("Daemon process handle released")
+		log.Debug("Daemon start check completed", "started", started)
+
+		if !started {
+			log.Info("Daemon is already running")
+			log.Info("You can use:\n\ttsukiue daemon attach\tto attach the daemon\n\ttsukiue daemon status\tto check the daemon status\n\ttsukiue daemon stop  \tto stop the background daemon")
+			return nil
 		}
 
 		log.Info("Daemon running successfully!")
@@ -199,46 +135,68 @@ var daemonStatusCmd = &cobra.Command{
 		}
 
 		// TODO: 输出格式化的 Daemon Status
-		fmt.Printf("Tsukiue %s %s\n", buildinfo.Version, buildinfo.Codename)
-		fmt.Printf("\nDaemon\n")
-		if status == nil {
-			fmt.Println(lipgloss.JoinHorizontal(
-				lipgloss.Left,
-				ui.LabelStyle.Render("Status"),
-				ui.ErrorStyle.Render("Stopped"),
-			))
-			fmt.Println(lipgloss.JoinHorizontal(
-				lipgloss.Left,
-				ui.LabelStyle.Render("IPC"),
-				ui.ErrorStyle.Render("Disconnect"),
-			))
-
-			return nil
-		} else {
-			fmt.Println(lipgloss.JoinHorizontal(
-				lipgloss.Left,
-				ui.LabelStyle.Render("Status"),
-				ui.SuccessStyle.Render("Running"),
-			))
-			fmt.Println(lipgloss.JoinHorizontal(
-				lipgloss.Left,
-				ui.LabelStyle.Render("PID"),
-				strconv.Itoa(status.PID),
-			))
-			fmt.Println(lipgloss.JoinHorizontal(
-				lipgloss.Left,
-				ui.LabelStyle.Render("Uptime"),
-				format.Uptime(status.Uptime),
-			))
-			fmt.Println(lipgloss.JoinHorizontal(
-				lipgloss.Left,
-				ui.LabelStyle.Render("IPC"),
-				ui.SuccessStyle.Render("Connected"),
-			))
-		}
+		renderDaemonStatus(cmd.OutOrStdout(), status)
 
 		return nil
 	},
+}
+
+func renderDaemonStatus(w io.Writer, status *daemon.DaemonStatus) {
+	fmt.Fprintf(w, "Tsukiue %s %s\n", buildinfo.Version, buildinfo.Codename)
+	fmt.Fprintf(w, "\nDaemon\n")
+	if status == nil {
+		fmt.Fprintln(w, lipgloss.JoinHorizontal(
+			lipgloss.Left,
+			ui.LabelStyle.Render("Status"),
+			ui.ErrorStyle.Render("Stopped"),
+		))
+		fmt.Fprintln(w, lipgloss.JoinHorizontal(
+			lipgloss.Left,
+			ui.LabelStyle.Render("IPC"),
+			ui.ErrorStyle.Render("Disconnect"),
+		))
+
+		return
+	}
+
+	fmt.Fprintln(w, lipgloss.JoinHorizontal(
+		lipgloss.Left,
+		ui.LabelStyle.Render("Status"),
+		ui.SuccessStyle.Render("Running"),
+	))
+	fmt.Fprintln(w, lipgloss.JoinHorizontal(
+		lipgloss.Left,
+		ui.LabelStyle.Render("PID"),
+		strconv.Itoa(status.PID),
+	))
+	fmt.Fprintln(w, lipgloss.JoinHorizontal(
+		lipgloss.Left,
+		ui.LabelStyle.Render("Uptime"),
+		fmt.Sprintf("%s (as of %s)",
+			format.Uptime(status.Uptime),
+			status.CaptureAt.Format(time.TimeOnly),
+		),
+	))
+	fmt.Fprintln(w, lipgloss.JoinHorizontal(
+		lipgloss.Left,
+		ui.LabelStyle.Render("IPC"),
+		ui.SuccessStyle.Render("Connected"),
+	))
+
+	fmt.Fprintf(w, "\nConnections\n")
+	if len(status.Connections) == 0 {
+		fmt.Fprintf(w, "  %s\n", ui.MutedStyle.Render("None"))
+		return
+	}
+
+	for _, conn := range status.Connections {
+		fmt.Fprintf(w, "  %s %s %s %s\n",
+			ui.MutedStyle.Render("ID:"),
+			conn.ID,
+			ui.MutedStyle.Render("UUID:"),
+			fmt.Sprintf("%s...", format.ShortUUID(conn.UUID)),
+		)
+	}
 }
 
 var daemonAttachCmd = &cobra.Command{
@@ -271,6 +229,7 @@ var daemonServeCmd = &cobra.Command{
 	Use:    "serve",
 	Hidden: true,
 	RunE: func(cmd *cobra.Command, args []string) (runErr error) {
+		log.Debug("Acquiring daemon lock...")
 		lock, locked, err := daemon.TryLock()
 		if err != nil {
 			return err
@@ -299,11 +258,13 @@ var daemonServeCmd = &cobra.Command{
 		defer cancel()
 
 		d := daemon.New(cancel)
+		log.Debug("Initializing daemon router...")
 		router, err := d.NewRouter()
 		if err != nil {
 			return fmt.Errorf("failed to initialize daemon router: %w", err)
 		}
 
+		log.Debug("Starting IPC listener...")
 		listener, err := ipc.Listen()
 		if err != nil {
 			return fmt.Errorf("failed to initialize IPC listener: %w", err)
@@ -311,7 +272,11 @@ var daemonServeCmd = &cobra.Command{
 
 		log.Info("Daemon started", "pid", os.Getpid())
 
-		return ipc.Serve(daemonCtx, listener, router)
+		if err := ipc.Serve(daemonCtx, listener, router); err != nil {
+			return fmt.Errorf("daemon IPC server failed: %w", err)
+		}
+		log.Info("Daemon stopped", "pid", os.Getpid())
+		return nil
 	},
 }
 

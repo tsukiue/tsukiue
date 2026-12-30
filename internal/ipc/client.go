@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"reflect"
 	"time"
+
+	"github.com/charmbracelet/log"
 )
 
 const defaultCallTimeout = 5 * time.Second
@@ -50,6 +52,8 @@ func Call(
 		Method: method,
 		Params: rawParams,
 	}
+
+	log.Debug("Calling daemon IPC", "id", req.ID, "method", req.Method)
 
 	ctx, cancel := context.WithTimeout(ctx, defaultCallTimeout)
 	defer cancel()
@@ -99,6 +103,7 @@ func Call(
 	}
 
 	if resp.Error != nil {
+		log.Debug("Daemon IPC call returned RPC error", "id", req.ID, "method", req.Method, "code", resp.Error.Code, "message", resp.Error.Message)
 		return resp.Error
 	}
 
@@ -107,6 +112,8 @@ func Call(
 			return fmt.Errorf("unmarshal result: %w", err)
 		}
 	}
+
+	log.Debug("Daemon IPC call succeeded", "id", req.ID, "method", req.Method)
 
 	return nil
 }

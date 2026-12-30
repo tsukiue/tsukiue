@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"sync"
 
+	"github.com/charmbracelet/log"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -50,6 +50,7 @@ func StartLocalTunnel(
 		case <-drain:
 		}
 
+		log.Debug("Closing tunnel listener", "local", localAddr, "remote", remoteAddr, "canceled", ctx.Err() != nil)
 		localListener.Close()
 	})
 
@@ -87,15 +88,20 @@ func StartLocalTunnel(
 		}
 
 		wg.Go(func() {
+			peer := localConn.RemoteAddr().String()
+			log.Debug("Accepted tunnel connection", "peer", peer, "remote", remoteAddr)
 			err := handleConnection(ctx, client, localConn, remoteAddr, slots, dialWG)
 
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				log.Warn("Tunnel forwarding failed", "peer", peer, "remote", remoteAddr, "err", err)
+			} else {
+				log.Debug("Tunnel connection closed", "peer", peer, "remote", remoteAddr)
 			}
 		})
 	}
 
+	log.Debug("Draining tunnel connections", "local", localAddr)
 	wg.Wait()
-
+	log.Debug("Tunnel drained", "local", localAddr)
 	return nil
 }

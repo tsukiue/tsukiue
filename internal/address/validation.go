@@ -2,8 +2,49 @@ package address
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
+	"unicode"
 )
+
+// ValidateUser 校验目标用户名是否合法：不能为空，且不能包含空白字符或控制字符。
+func ValidateUser(user string) error {
+	if user == "" {
+		return fmt.Errorf("user must not be empty")
+	}
+
+	if strings.ContainsFunc(user, unicode.IsSpace) {
+		return fmt.Errorf("user must not contain whitespace")
+	}
+
+	if strings.ContainsFunc(user, unicode.IsControl) {
+		return fmt.Errorf("user must not contain control characters")
+	}
+
+	return nil
+}
+
+// ValidateHost 校验目标主机是否合法（支持合法 IP 地址或符合规范的 Hostname）。
+func ValidateHost(host string) error {
+	if host == "" {
+		return fmt.Errorf("host must not be empty")
+	}
+
+	if strings.ContainsFunc(host, unicode.IsSpace) {
+		return fmt.Errorf("host must not contain whitespace")
+	}
+
+	if strings.ContainsFunc(host, unicode.IsControl) {
+		return fmt.Errorf("host must not contain control characters")
+	}
+
+	// 合法 IP 直接通过，否则按 Hostname 校验，避免 999.999.999.999 这类非法 IP 漏过
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+
+	return validateHostname(host)
+}
 
 // 检查端口是否合法
 // 端口范围：1 ~ 65535

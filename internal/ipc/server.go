@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/log/v2"
+	"github.com/charmbracelet/log"
 )
 
 const defaultConnTimeout = 5 * time.Second
@@ -102,7 +102,14 @@ func handleConn(ctx context.Context, conn net.Conn, router *Router) {
 		return
 	}
 
+	log.Debug("Dispatching IPC request", "id", req.ID, "method", req.Method)
+	startedAt := time.Now()
 	resp, afterResponse := router.Dispatch(connCtx, req)
+	if resp.Error != nil {
+		log.Debug("IPC request failed", "id", req.ID, "method", req.Method, "code", resp.Error.Code, "elapsed", time.Since(startedAt))
+	} else {
+		log.Debug("IPC request handled", "id", req.ID, "method", req.Method, "elapsed", time.Since(startedAt))
+	}
 
 	if ctx.Err() != nil {
 		log.Debug("IPC connection closed before writing response", "err", ctx.Err())

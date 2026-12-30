@@ -1,12 +1,20 @@
 package cmd
 
 import (
+	"fmt"
+	"time"
+	"tsukiue/internal/address"
+	"tsukiue/internal/daemon"
+	"tsukiue/internal/identifier"
+	"tsukiue/internal/ipc"
+
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
 )
 
 var (
-	sshPort int
+	connectionID string
+	sshPort      int
 )
 
 var connectCmd = &cobra.Command{
@@ -14,17 +22,73 @@ var connectCmd = &cobra.Command{
 	Short: "Establish a connection to a target server",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		log.Debug("Validating connect arguments", "target", args[0], "port", sshPort, "id", connectionID)
+
+		if err := address.ValidatePort(sshPort); err != nil {
+			log.Error("Invalid SSH Connection Port", "port", sshPort, "err", err)
+			return fmt.Errorf("invalid ssh port: %w", err)
+		}
+
+		if connectionID != "" {
+			if err := identifier.Validate(connectionID); err != nil {
+				log.Error("Invalid SSH Connection ID", "ID", connectionID, "err", err)
+				return fmt.Errorf("invalid connection id: %w", err)
+			}
+		}
+
 		target := args[0]
 
-		log.Debug("Preparing to establish a connection", "host", target, "port", sshPort)
-		log.Info("Connection successful", "target", target)
+		user, host, hostErr := address.ParseTarget(target)
+
+		if hostErr != nil {
+			log.Error("Invalid host", "host", target, "err", hostErr)
+			return fmt.Errorf("invalid host: %w", hostErr)
+		}
+
+		log.Debug("Ensuring daemon is running")
+
+		started, err := daemon.EnsureRunning(cmd.Context())
+		if err != nil {
+			return err
+		}
+
+		log.Debug("Daemon is available", "started", started)
+
+		if started {
+			log.Info("Daemon started")
+		}
+
+		log.Debug("Preparing to establish a connection", "target", target, "port", sshPort, "user", user, "host", host)
+
+		params := daemon.ConnectParams{
+			User: user,
+			Host: host,
+			Port: sshPort,
+		}
+
+		log.Info("Connecting over SSH", "host", host, "port", sshPort)
+		startedAt := time.Now()
+
+		var result daemon.ConnectResult
+
+		if err := ipc.Call(cmd.Context(), "daemon.connection.connect", params, &result); err != nil {
+			log.Debug("Connection request failed", "elapsed", time.Since(startedAt))
+			return fmt.Errorf("failed to connect to %s on port %d: %w", host, sshPort, err)
+		}
+
+		log.Debug("IPC request succeeded", "method", "daemon.connection.connect")
+
+		log.Info("Connection successful", "uuid", result.UUID, "elapsed", time.Since(startedAt))
+		fmt.Printf("\n\tYour New Connection: %s", result.ID)
+		fmt.Printf("\n\tUsing tsukiue connection tunnel -id=%s <other_params> to create a tunnel\n\n", result.ID)
 
 		return nil
 	},
 }
 
 func init() {
-	connectCmd.Flags().IntVarP(&sshPort, "ssh-port", "P", 22, "SSH Connection Port")
+	connectCmd.Flags().IntVarP(&sshPort, "port", "P", 22, "SSH Connection Port")
+	connectCmd.Flags().StringVarP(&connectionID, "id", "I", "", "SSH Connection ID (auto-generated if omitted)")
 
 	rootCmd.AddCommand(connectCmd)
 }

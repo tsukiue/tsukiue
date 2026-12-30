@@ -1,6 +1,10 @@
 package ssh
 
 import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -8,42 +12,128 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/charmbracelet/log"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-func CreateClient(path, user, host string, port int) (*ssh.Client, error) {
-	authMethod, err := loadPrivateKey(path)
-
-	if err != nil {
-		return nil, err
-	}
-
-	hostKeyCallback, err := loadKnownHosts()
-
-	if err != nil {
-		return nil, err
-	}
-
-	config := &ssh.ClientConfig{
-		User:            user,
-		Auth:            []ssh.AuthMethod{authMethod},
-		HostKeyCallback: hostKeyCallback,
-		// TODO: 根据 known_hosts 动态选择 Host Key 算法，
-		// 避免硬编码 ED25519 导致其他服务器无法连接。
-		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
-		Timeout:           10 * time.Second,
-	}
-
+func CreateClient(ctx context.Context, path, user, host string, port int) (*ssh.Client, error) {
 	portStr := strconv.Itoa(port)
 	address := net.JoinHostPort(host, portStr)
 
-	return dialWithTimeout(address, config)
+	config, err := CreateClientConfig(path, user, address)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create client config: %w", err)
+	}
+
+	return dialWithTimeout(ctx, address, config)
+}
+
+func CreateClientConfig(path, user, addr string) (*ssh.ClientConfig, error) {
+	log.Debug("Loading SSH credentials", "address", addr, "defaultKeys", path == "")
+	authMethod, err := loadPrivateKey(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load private key: %w", err)
+	}
+
+	callback, err := loadKnownHosts()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load known_hosts: %w", err)
+	}
+
+	log.Debug("Looking up SSH host keys", "address", addr)
+	hostKeys, err := lookupHostKeys(addr, callback)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find known key for %s: %w", addr, err)
+	}
+
+	algorithms, err := selectHostKeyAlgorithms(hostKeys)
+	if err != nil {
+		return nil, fmt.Errorf("failed to select host key algorithms: %w", err)
+	}
+
+	log.Debug("Selected SSH host key algorithms", "address", addr, "knownKeys", len(hostKeys), "algorithms", algorithms)
+	return &ssh.ClientConfig{
+		User:              user,
+		Auth:              []ssh.AuthMethod{authMethod},
+		HostKeyCallback:   callback,
+		HostKeyAlgorithms: algorithms,
+		Timeout:           10 * time.Second,
+	}, nil
+}
+
+func lookupHostKeys(addr string, callback ssh.HostKeyCallback) ([]knownhosts.KnownKey, error) {
+	ed25519PublicKey, _, err := ed25519.GenerateKey(rand.Reader)
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate ed25519 key: %w", err)
+	}
+
+	publicKey, err := ssh.NewPublicKey(ed25519PublicKey)
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to create a ssh public key: %w", err)
+	}
+
+	err = callback(addr, &net.TCPAddr{}, publicKey)
+
+	var keyErr *knownhosts.KeyError
+
+	if err == nil {
+		return nil, fmt.Errorf("unexpected match for temporary host key")
+	}
+
+	if !errors.As(err, &keyErr) {
+		return nil, err
+	}
+
+	if len(keyErr.Want) == 0 {
+		return nil, err
+	}
+
+	return keyErr.Want, nil
+}
+
+func hostKeyAlgorithms(key ssh.PublicKey) []string {
+	if key.Type() == ssh.KeyAlgoRSA {
+		return []string{
+			ssh.KeyAlgoRSASHA256,
+			ssh.KeyAlgoRSASHA512,
+		}
+	}
+
+	return []string{key.Type()}
+}
+
+func selectHostKeyAlgorithms(keys []knownhosts.KnownKey) ([]string, error) {
+	candidates := make(map[string]struct{})
+
+	for _, knownKey := range keys {
+		algorithms := hostKeyAlgorithms(knownKey.Key)
+
+		for _, algorithm := range algorithms {
+			candidates[algorithm] = struct{}{}
+		}
+	}
+
+	var algorithms []string
+
+	for _, algorithm := range ssh.SupportedAlgorithms().HostKeys {
+		if _, ok := candidates[algorithm]; ok {
+			algorithms = append(algorithms, algorithm)
+		}
+	}
+
+	if len(algorithms) == 0 {
+		return nil, fmt.Errorf("no supported host key algorithms")
+	}
+
+	return algorithms, nil
 }
 
 // 处理 ssh.Dial 的超时问题，ssh 并不存在 DialTimeout 函数，
 // 所以需要手动处理。handshake 和 TCP connection 采用共用的
-func dialWithTimeout(address string, config *ssh.ClientConfig) (*ssh.Client, error) {
+func dialWithTimeout(ctx context.Context, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
 	if config.Timeout < 0 {
 		return nil, fmt.Errorf("invalid ssh connection timeout")
 	}
@@ -60,7 +150,8 @@ func dialWithTimeout(address string, config *ssh.ClientConfig) (*ssh.Client, err
 		Deadline: deadline,
 	}
 
-	conn, err := d.Dial("tcp", address)
+	log.Debug("Dialing SSH server", "address", address, "timeout", timeout)
+	conn, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
@@ -71,10 +162,23 @@ func dialWithTimeout(address string, config *ssh.ClientConfig) (*ssh.Client, err
 		return nil, err
 	}
 
+	stop := context.AfterFunc(ctx, func() {
+		conn.Close()
+	})
+
+	log.Debug("Starting SSH handshake", "address", address)
 	c, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	if !stop() {
+		if err == nil {
+			c.Close()
+		}
+
+		log.Debug("SSH handshake canceled", "address", address, "err", ctx.Err())
+		return nil, ctx.Err()
+	}
+
 	if err != nil {
-		conn.Close() // 这里其实不用再关闭一次，如果建立失败 ssh.NewClientConn 自己会关闭
-		return nil, err
+		return nil, fmt.Errorf("SSH handshake with %s failed: %w", address, err)
 	}
 
 	// 握手完成后清除 deadline，防止影响后续正常的隧道读写
@@ -85,6 +189,7 @@ func dialWithTimeout(address string, config *ssh.ClientConfig) (*ssh.Client, err
 		return nil, err
 	}
 
+	log.Debug("SSH handshake completed", "address", address)
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
@@ -97,6 +202,7 @@ func loadKnownHosts() (ssh.HostKeyCallback, error) {
 
 	knownhostsFile := filepath.Join(homeDir, ".ssh", "known_hosts")
 
+	log.Debug("Loading SSH known hosts", "path", knownhostsFile)
 	callback, err := knownhosts.New(knownhostsFile)
 
 	if err != nil {
@@ -106,18 +212,48 @@ func loadKnownHosts() (ssh.HostKeyCallback, error) {
 	return callback, nil
 }
 
+// 获取 Private Key，如果 path 为空就尝试获取默认路径
+// 例如 .ssh 目录下的 id_ed25519、id_ecdsa、id_rsa
 func loadPrivateKey(path string) (ssh.AuthMethod, error) {
-	privateKeyBytes, err := os.ReadFile(path)
+	paths := []string{path}
 
-	if err != nil {
-		return nil, fmt.Errorf("failed to read private key: %w", err)
+	if path == "" {
+		homeDir, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read home dir: %s", homeDir)
+		}
+
+		sshDir := filepath.Join(homeDir, ".ssh")
+		paths = []string{
+			filepath.Join(sshDir, "id_ed25519"),
+			filepath.Join(sshDir, "id_ecdsa"),
+			filepath.Join(sshDir, "id_rsa"),
+		}
 	}
 
-	signer, err := ssh.ParsePrivateKey(privateKeyBytes)
+	var signers []ssh.Signer
+	var failures []error
 
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse private key: %w", err)
+	for _, keyPath := range paths {
+		data, err := os.ReadFile(keyPath)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("failed to read private key %s: %w", keyPath, err))
+			continue
+		}
+
+		signer, err := ssh.ParsePrivateKey(data)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("failed to parse private key %s: %w", keyPath, err))
+			continue
+		}
+
+		signers = append(signers, signer)
 	}
 
-	return ssh.PublicKeys(signer), nil
+	if len(signers) == 0 {
+		return nil, fmt.Errorf("no usable SSH private key: %w", errors.Join(failures...))
+	}
+
+	log.Debug("Loaded SSH signing keys", "count", len(signers))
+	return ssh.PublicKeys(signers...), nil
 }

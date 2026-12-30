@@ -7,30 +7,56 @@ import (
 	"runtime"
 	"time"
 	"tsukiue/internal/buildinfo"
+	"tsukiue/internal/daemon/connection"
 	"tsukiue/internal/ipc"
+
+	"github.com/charmbracelet/log"
 )
+
+// TunnelStatus 描述单个 Tunnel 的状态快照信息。
+type TunnelStatus struct {
+	ID     string                  `json:"id"`
+	UUID   string                  `json:"uuid"`
+	Status connection.StatusTunnel `json:"status"`
+}
+
+// DaemonConnectionStatus 描述单个 SSH Connection 及其下属 Tunnel 的状态快照信息。
+type DaemonConnectionStatus struct {
+	ID      string         `json:"id"`
+	UUID    string         `json:"uuid"`
+	Tunnels []TunnelStatus `json:"tunnels"`
+}
 
 // DaemonStatus 描述后台守护进程当前运行状态的快照信息。
 type DaemonStatus struct {
-	PID             int           `json:"pid"`
-	Version         string        `json:"version"`
-	Codename        string        `json:"codename,omitempty"`
-	ProtocolVersion int           `json:"protocol_version"`
-	StartedAt       time.Time     `json:"started_at"`
-	Uptime          time.Duration `json:"uptime"`
-	OS              string        `json:"os"`
-	Arch            string        `json:"arch"`
-	GoVersion       string        `json:"go_version"`
+	PID             int                      `json:"pid"`
+	Version         string                   `json:"version"`
+	Codename        string                   `json:"codename,omitempty"`
+	ProtocolVersion int                      `json:"protocol_version"`
+	StartedAt       time.Time                `json:"started_at"`
+	Uptime          time.Duration            `json:"uptime"`
+	OS              string                   `json:"os"`
+	Arch            string                   `json:"arch"`
+	GoVersion       string                   `json:"go_version"`
+	CaptureAt       time.Time                `json:"capture_at"`
+	Connections     []DaemonConnectionStatus `json:"connections"`
 }
 
 // Status 根据当前实际运行情况构造并返回 Daemon 状态快照。
 func (d *Daemon) Status() DaemonStatus {
 	var startedAt time.Time
 	var uptime time.Duration
+	var conns []*connection.Connection
 
-	if d != nil && !d.startedAt.IsZero() {
-		startedAt = d.startedAt
-		uptime = max(time.Since(d.startedAt), 0)
+	if d != nil {
+		if !d.startedAt.IsZero() {
+			startedAt = d.startedAt
+			uptime = max(time.Since(d.startedAt), 0)
+		}
+
+		if d.connections != nil {
+			conns = d.connections.List()
+		}
 	}
 
 	return DaemonStatus{
@@ -43,7 +69,40 @@ func (d *Daemon) Status() DaemonStatus {
 		OS:              runtime.GOOS,
 		Arch:            runtime.GOARCH,
 		GoVersion:       runtime.Version(),
+		CaptureAt:       time.Now(),
+		Connections:     buildConnectionStatuses(conns),
 	}
+}
+
+func buildConnectionStatuses(conns []*connection.Connection) []DaemonConnectionStatus {
+	statuses := make([]DaemonConnectionStatus, 0, len(conns))
+	for _, conn := range conns {
+		if conn == nil {
+			continue
+		}
+
+		tunnels := conn.Tunnels()
+		tunnelStatuses := make([]TunnelStatus, 0, len(tunnels))
+		for _, tunnel := range tunnels {
+			if tunnel == nil {
+				continue
+			}
+
+			tunnelStatuses = append(tunnelStatuses, TunnelStatus{
+				ID:     tunnel.ID,
+				UUID:   tunnel.UUID,
+				Status: tunnel.Status,
+			})
+		}
+
+		statuses = append(statuses, DaemonConnectionStatus{
+			ID:      conn.ID,
+			UUID:    conn.UUID,
+			Tunnels: tunnelStatuses,
+		})
+	}
+
+	return statuses
 }
 
 // HandleStatus 处理 daemon.status 状态查询请求。
@@ -51,6 +110,7 @@ func (d *Daemon) HandleStatus(
 	ctx context.Context,
 	params json.RawMessage,
 ) (any, *ipc.RPCError) {
+	log.Debug("Handling IPC request", "method", "daemon.status")
 	if d == nil {
 		return nil, &ipc.RPCError{
 			Code:    ipc.ErrCodeInternal,
