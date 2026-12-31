@@ -92,6 +92,8 @@ type ConnectParams struct {
 	Host          string `json:"host" ipc:"required"`
 	Port          int    `json:"port" ipc:"required"`
 	AutoReconnect bool   `json:"auto_reconnect,omitempty"`
+	AgentSocket   string `json:"agent_socket,omitempty"`
+	NoAgent       bool   `json:"no_agent,omitempty"`
 	Identity      string `json:"identity,omitempty"`
 }
 
@@ -100,11 +102,16 @@ type ConnectResult struct {
 	UUID string `json:"uuid"`
 }
 
-// Validate 分别校验 User、Host 和 Port 的合法性。
+// Validate 校验 SSH 目标和认证路径。CLI 与 daemon 的工作目录可能不同。
 func (p ConnectParams) Validate() error {
+	if p.AgentSocket != "" && !filepath.IsAbs(p.AgentSocket) {
+		return fmt.Errorf("agent socket must be absolute")
+	}
+
 	if p.Identity != "" && !filepath.IsAbs(p.Identity) {
 		return fmt.Errorf("identity path must be absolute")
 	}
+
 	if err := address.ValidateUser(p.User); err != nil {
 		return fmt.Errorf("invalid user: %w", err)
 	}
@@ -146,6 +153,8 @@ func (d *Daemon) HandleConnectCreate(
 		User:          connectParams.User,
 		AutoReconnect: connectParams.AutoReconnect,
 		Identity:      connectParams.Identity,
+		AgentSocket:   connectParams.AgentSocket,
+		NoAgent:       connectParams.NoAgent,
 	})
 	if err != nil {
 		log.Warn("SSH connection failed", "host", connectParams.Host, "port", connectParams.Port, "elapsed", time.Since(startedAt), "err", err)

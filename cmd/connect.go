@@ -70,6 +70,22 @@ var connectCmd = &cobra.Command{
 			}
 		}
 
+		noAgent, err := cmd.Flags().GetBool("no-agent")
+		if err != nil {
+			return err
+		}
+
+		// daemon 可能由另一个终端启动，使用当前 CLI 的 Agent 路径。
+		var socket string
+		if identity == "" && !noAgent {
+			if path := os.Getenv("SSH_AUTH_SOCK"); path != "" {
+				socket, err = filepath.Abs(path)
+				if err != nil {
+					return fmt.Errorf("resolve SSH_AUTH_SOCK: %w", err)
+				}
+			}
+		}
+
 		log.Debug("Ensuring daemon is running")
 
 		started, err := daemon.EnsureRunning(cmd.Context())
@@ -91,6 +107,8 @@ var connectCmd = &cobra.Command{
 			Port:          sshPort,
 			AutoReconnect: autoReconnect,
 			Identity:      identity,
+			AgentSocket:   socket,
+			NoAgent:       noAgent,
 		}
 
 		log.Info("Connecting over SSH", "host", host, "port", sshPort)
@@ -114,6 +132,7 @@ var connectCmd = &cobra.Command{
 }
 
 func init() {
+	connectCmd.Flags().Bool("no-agent", false, "Skip SSH Agent and use private key files")
 	connectCmd.Flags().StringP("identity", "i", "", "SSH private key file (use only this key)")
 	connectCmd.MarkFlagFilename("identity")
 	connectCmd.Flags().BoolVar(&autoReconnect, "auto-reconnect", false, "Reconnect after an unexpected SSH disconnect")

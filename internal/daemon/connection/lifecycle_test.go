@@ -71,7 +71,7 @@ func TestSessionLifecycle(t *testing.T) {
 			}
 		}
 	}()
-	next := func() *ssh.ServerConn {
+	next := func(t *testing.T) *ssh.ServerConn {
 		t.Helper()
 		select {
 		case peer := <-sessions:
@@ -81,6 +81,9 @@ func TestSessionLifecycle(t *testing.T) {
 			return nil
 		}
 	}
+	t.Run("SSH Agent", func(t *testing.T) {
+		testAgent(t, Config{User: "test", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}, key, filepath.Join(dir, "id_ed25519"), func() { next(t) })
+	})
 	stateDir := t.TempDir()
 	manager := NewManager()
 	if err := manager.Restore(stateDir); err != nil {
@@ -91,14 +94,14 @@ func TestSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next()
+	next(t)
 	manager.Close()
 	restored := NewManager()
 	if err := restored.Restore(stateDir); err != nil {
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	next()
+	next(t)
 	recovered, err := restored.Resolve(original.UUID)
 	if err != nil || recovered.ID != original.ID {
 		t.Fatalf("could not restore connection: %v", err)
@@ -139,12 +142,12 @@ func TestSessionLifecycle(t *testing.T) {
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
-		peer := next()
+		peer := next(t)
 		check("connected", StatusTunnelRunning)
 		checkForwarding(t, c)
 		peer.Close()
 		if auto {
-			next()
+			next(t)
 			check("connected", StatusTunnelRunning)
 		} else {
 			check("disconnected", StatusTunnelWaiting)
@@ -154,7 +157,7 @@ func TestSessionLifecycle(t *testing.T) {
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
-		peer = next()
+		peer = next(t)
 		check("connected", StatusTunnelRunning)
 		if auto {
 			listener.Close()

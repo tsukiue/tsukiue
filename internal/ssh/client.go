@@ -18,24 +18,53 @@ import (
 )
 
 func CreateClient(ctx context.Context, path, user, host string, port int) (*ssh.Client, error) {
-	portStr := strconv.Itoa(port)
-	address := net.JoinHostPort(host, portStr)
+	return CreateClientWithAgent(ctx, path, user, host, port, os.Getenv("SSH_AUTH_SOCK"))
+}
 
-	config, err := CreateClientConfig(path, user, address)
+// CreateClientWithAgent 使用调用方指定的 Agent。显式指定私钥时只使用该文件。
+func CreateClientWithAgent(ctx context.Context, path, user, host string, port int, socket string) (*ssh.Client, error) {
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+
+	if path != "" || socket == "" {
+		config, err := CreateClientConfig(path, user, address)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create client config: %w", err)
+		}
+
+		return dialWithTimeout(ctx, address, config)
+	}
+
+	config, err := hostConfig(user, address)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create client config: %w", err)
 	}
 
+	auth := &agentAuth{ctx: ctx, socket: socket}
+	defer auth.close()
+
+	config.AuthCallback = auth.next
+
 	return dialWithTimeout(ctx, address, config)
 }
 
+// CreateClientConfig 构造使用本地私钥认证的 SSH 配置。
 func CreateClientConfig(path, user, addr string) (*ssh.ClientConfig, error) {
-	log.Debug("Loading SSH credentials", "address", addr, "defaultKeys", path == "")
-	authMethod, err := loadPrivateKey(path)
+	method, err := loadPrivateKey(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load private key: %w", err)
 	}
 
+	config, err := hostConfig(user, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	config.Auth = []ssh.AuthMethod{method}
+	return config, nil
+}
+
+// 两种认证方式共用相同的主机密钥校验规则。
+func hostConfig(user, addr string) (*ssh.ClientConfig, error) {
 	callback, err := loadKnownHosts()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load known_hosts: %w", err)
@@ -55,7 +84,6 @@ func CreateClientConfig(path, user, addr string) (*ssh.ClientConfig, error) {
 	log.Debug("Selected SSH host key algorithms", "address", addr, "knownKeys", len(hostKeys), "algorithms", algorithms)
 	return &ssh.ClientConfig{
 		User:              user,
-		Auth:              []ssh.AuthMethod{authMethod},
 		HostKeyCallback:   callback,
 		HostKeyAlgorithms: algorithms,
 		Timeout:           10 * time.Second,
@@ -231,7 +259,7 @@ func loadPrivateKey(path string) (ssh.AuthMethod, error) {
 	if path == "" {
 		homeDir, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("failed to read home dir: %s", homeDir)
+			return nil, fmt.Errorf("failed to read home dir: %w", err)
 		}
 
 		sshDir := filepath.Join(homeDir, ".ssh")

@@ -29,11 +29,19 @@ type Config struct {
 	Host          string `json:"host"`
 	Port          int    `json:"port"`
 	AutoReconnect bool   `json:"auto_reconnect"`
+	AgentSocket   string `json:"agent_socket,omitempty"`
+	NoAgent       bool   `json:"no_agent,omitempty"`
 	Identity      string `json:"identity"`
 }
 
+// 首次连接和后续重连都遵循创建连接时指定的认证方式。
 func (cfg Config) dial(ctx context.Context) (*ssh.Client, error) {
-	return tsukiuessh.CreateClient(ctx, cfg.Identity, cfg.User, cfg.Host, cfg.Port)
+	socket := cfg.AgentSocket
+	if cfg.NoAgent || cfg.Identity != "" {
+		socket = ""
+	}
+
+	return tsukiuessh.CreateClientWithAgent(ctx, cfg.Identity, cfg.User, cfg.Host, cfg.Port, socket)
 }
 
 func NewManager() *Manager {
