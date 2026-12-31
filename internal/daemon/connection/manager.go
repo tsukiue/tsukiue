@@ -51,6 +51,16 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) Connect(ctx context.Context, config Config) (*Connection, error) {
+	return m.ConnectNamed(ctx, "", config)
+}
+
+// ConnectNamed 在拨号前校验 ID，避免为无效请求建立 SSH 会话。
+func (m *Manager) ConnectNamed(ctx context.Context, id string, config Config) (*Connection, error) {
+	name, err := identifier.NameOrRandom(id)
+	if err != nil {
+		return nil, err
+	}
+
 	m.mu.RLock()
 	closing := m.closing
 	m.mu.RUnlock()
@@ -65,7 +75,7 @@ func (m *Manager) Connect(ctx context.Context, config Config) (*Connection, erro
 	}
 
 	connection := &Connection{
-		ID:      identifier.NewName(),
+		ID:      name,
 		UUID:    identifier.NewUUID(),
 		config:  config,
 		tunnels: make(map[string]*Tunnel),

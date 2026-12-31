@@ -90,7 +90,7 @@ func TestSessionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{User: "test", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}
-	original, err := manager.Connect(t.Context(), cfg)
+	original, err := manager.ConnectNamed(t.Context(), "production", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestSessionLifecycle(t *testing.T) {
 	defer restored.Close()
 	next(t)
 	recovered, err := restored.Resolve(original.UUID)
-	if err != nil || recovered.ID != original.ID {
+	if err != nil || recovered.ID != "production" {
 		t.Fatalf("could not restore connection: %v", err)
 	}
 	restored.Close()

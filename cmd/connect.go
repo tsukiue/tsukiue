@@ -33,8 +33,8 @@ var connectCmd = &cobra.Command{
 			return fmt.Errorf("invalid ssh port: %w", err)
 		}
 
-		if connectionID != "" {
-			if err := identifier.Validate(connectionID); err != nil {
+		if cmd.Flags().Changed("id") {
+			if err := identifier.ValidateName(connectionID); err != nil {
 				log.Error("Invalid SSH Connection ID", "ID", connectionID, "err", err)
 				return fmt.Errorf("invalid connection id: %w", err)
 			}
@@ -102,6 +102,7 @@ var connectCmd = &cobra.Command{
 		log.Debug("Preparing to establish a connection", "target", target, "port", sshPort, "user", user, "host", host)
 
 		params := daemon.ConnectParams{
+			ID:            connectionID,
 			User:          user,
 			Host:          host,
 			Port:          sshPort,

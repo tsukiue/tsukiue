@@ -71,6 +71,15 @@ func (m *Manager) resolveTunnel(ref string) (*Connection, *Tunnel, error) {
 }
 
 func (m *Manager) CreateTunnel(ref string, local, remote int) (TunnelInfo, error) {
+	return m.CreateNamedTunnel(ref, "", local, remote)
+}
+
+func (m *Manager) CreateNamedTunnel(ref, id string, local, remote int) (TunnelInfo, error) {
+	name, err := identifier.NameOrRandom(id)
+	if err != nil {
+		return TunnelInfo{}, err
+	}
+
 	if err := address.ValidatePort(local); err != nil {
 		return TunnelInfo{}, err
 	}
@@ -84,7 +93,13 @@ func (m *Manager) CreateTunnel(ref string, local, remote int) (TunnelInfo, error
 		return TunnelInfo{}, err
 	}
 
-	t := &Tunnel{ID: identifier.NewName(), UUID: identifier.NewUUID(), connection: c, LocalPort: local, RemotePort: remote}
+	t := &Tunnel{
+		ID:         name,
+		UUID:       identifier.NewUUID(),
+		connection: c,
+		LocalPort:  local,
+		RemotePort: remote,
+	}
 
 	m.tunnelMu.Lock()
 	c.mu.Lock()

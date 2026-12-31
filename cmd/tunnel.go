@@ -11,6 +11,7 @@ import (
 	"tsukiue/internal/buildinfo"
 	"tsukiue/internal/daemon"
 	"tsukiue/internal/daemon/connection"
+	"tsukiue/internal/identifier"
 	"tsukiue/internal/ipc"
 	"tsukiue/internal/ui"
 
@@ -33,6 +34,7 @@ func init() {
 		case "list":
 			cmd.Args = cobra.NoArgs
 		case "create":
+			cmd.Flags().StringP("id", "I", "", "Tunnel ID (auto-generated if omitted)")
 			cmd.Flags().StringP("local", "L", "", "Local and remote ports, e.g. 8080:3000")
 			cmd.MarkFlagRequired("local")
 		case "stop":
@@ -56,6 +58,13 @@ func runTunnelCommand(cmd *cobra.Command, args []string) error {
 
 	switch action {
 	case "create":
+		if cmd.Flags().Changed("id") {
+			params.ID, _ = cmd.Flags().GetString("id")
+			if err := identifier.ValidateName(params.ID); err != nil {
+				return fmt.Errorf("invalid tunnel ID: %w", err)
+			}
+		}
+
 		value, _ := cmd.Flags().GetString("local")
 		local, remote, ok := strings.Cut(value, ":")
 		l, localErr := strconv.Atoi(local)

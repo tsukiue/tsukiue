@@ -8,6 +8,7 @@ import (
 )
 
 type TunnelParams struct {
+	ID      string `json:"id,omitempty"`
 	Ref     string `json:"ref" ipc:"required"`
 	Local   int    `json:"local,omitempty"`
 	Remote  int    `json:"remote,omitempty"`
@@ -46,7 +47,7 @@ func (d *Daemon) tunnelHandler(action string) ipc.Handler {
 		var err error
 
 		if action == "create" {
-			result, err = d.connections.CreateTunnel(p.Ref, p.Local, p.Remote)
+			result, err = d.connections.CreateNamedTunnel(p.Ref, p.ID, p.Local, p.Remote)
 		} else {
 			result, err = d.connections.TunnelAction(p.Ref, action, p.Policy, time.Duration(p.Timeout)*time.Second)
 		}

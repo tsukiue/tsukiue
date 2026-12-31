@@ -19,7 +19,7 @@ func TestSavedTunnelIntent(t *testing.T) {
 	if err := c.Disable(); err != nil {
 		t.Fatal(err)
 	}
-	first, err := m.CreateTunnel(id, 8080, 80)
+	first, err := m.CreateNamedTunnel(id, "web-server", 8080, 80)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestSavedTunnelIntent(t *testing.T) {
 		t.Fatal("connection settings changed")
 	}
 	firstGot, err := fresh.TunnelAction(first.UUID, "show", "", 0)
-	if err != nil || firstGot != first {
+	if err != nil || firstGot != first || firstGot.ID != "web-server" {
 		t.Fatal(firstGot, err)
 	}
 	secondGot, err := fresh.TunnelAction(second.UUID, "show", "", 0)

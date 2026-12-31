@@ -10,6 +10,7 @@ import (
 	"time"
 	"tsukiue/internal/address"
 	"tsukiue/internal/daemon/connection"
+	"tsukiue/internal/identifier"
 	"tsukiue/internal/ipc"
 
 	"github.com/charmbracelet/log"
@@ -88,6 +89,7 @@ func (d *Daemon) NewRouter() (*ipc.Router, error) {
 
 // ConnectParams 描述 daemon.connection.connect 请求的连接目标参数。
 type ConnectParams struct {
+	ID            string `json:"id,omitempty"`
 	User          string `json:"user" ipc:"required"`
 	Host          string `json:"host" ipc:"required"`
 	Port          int    `json:"port" ipc:"required"`
@@ -104,6 +106,12 @@ type ConnectResult struct {
 
 // Validate 校验 SSH 目标和认证路径。CLI 与 daemon 的工作目录可能不同。
 func (p ConnectParams) Validate() error {
+	if p.ID != "" {
+		if err := identifier.ValidateName(p.ID); err != nil {
+			return err
+		}
+	}
+
 	if p.AgentSocket != "" && !filepath.IsAbs(p.AgentSocket) {
 		return fmt.Errorf("agent socket must be absolute")
 	}
@@ -147,7 +155,7 @@ func (d *Daemon) HandleConnectCreate(
 	}
 
 	startedAt := time.Now()
-	connection, err := d.connections.Connect(ctx, connection.Config{
+	connection, err := d.connections.ConnectNamed(ctx, connectParams.ID, connection.Config{
 		Host:          connectParams.Host,
 		Port:          connectParams.Port,
 		User:          connectParams.User,

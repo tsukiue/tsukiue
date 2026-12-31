@@ -1,8 +1,6 @@
 package connection
 
 import (
-	"fmt"
-	"github.com/google/uuid"
 	"tsukiue/internal/identifier"
 )
 
@@ -44,12 +42,10 @@ func (m *Manager) RenameTunnel(ref, name string) (RenameResult, error) {
 }
 
 func (c *Connection) renameLocked(id *string, key, name string) (RenameResult, error) {
-	if err := identifier.Validate(name); err != nil {
+	if err := identifier.ValidateName(name); err != nil {
 		return RenameResult{}, err
 	}
-	if uuid.Validate(name) == nil && len(name) == 36 {
-		return RenameResult{}, fmt.Errorf("ID cannot be a UUID")
-	}
+
 	result := RenameResult{Previous: *id, ID: name, UUID: key}
 	if *id == name {
 		return result, nil
