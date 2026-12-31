@@ -22,6 +22,14 @@ func StartLocalTunnel(
 	dialWG *sync.WaitGroup,
 	drain <-chan struct{},
 ) error {
+	return ServeLocalTunnel(ctx, client, localPort, remotePort, slots, dialWG, drain, func(addr net.Addr) {
+		fmt.Printf("Local listening on %s\n", addr)
+	})
+}
+
+// ServeLocalTunnel 在监听成功后通知调用方。
+func ServeLocalTunnel(ctx context.Context, client *ssh.Client, localPort, remotePort int,
+	slots chan struct{}, dialWG *sync.WaitGroup, drain <-chan struct{}, ready func(net.Addr)) error {
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(ctx) // tunnelCtx
 
@@ -41,7 +49,7 @@ func StartLocalTunnel(
 		return fmt.Errorf("failed to listen on %s: %w", localAddr, err)
 	}
 
-	fmt.Printf("Local listening on %s\n", localListener.Addr())
+	ready(localListener.Addr())
 
 	// Accept 不感知 ctx，只能通过关闭 Listener 来打断它
 	wg.Go(func() {

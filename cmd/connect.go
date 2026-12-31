@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 	"tsukiue/internal/address"
 	"tsukiue/internal/daemon"
@@ -13,8 +16,9 @@ import (
 )
 
 var (
-	connectionID string
-	sshPort      int
+	autoReconnect bool
+	connectionID  string
+	sshPort       int
 )
 
 var connectCmd = &cobra.Command{
@@ -45,6 +49,27 @@ var connectCmd = &cobra.Command{
 			return fmt.Errorf("invalid host: %w", hostErr)
 		}
 
+		identity, err := cmd.Flags().GetString("identity")
+		if err != nil {
+			return err
+		}
+		if cmd.Flags().Changed("identity") {
+			if identity == "" {
+				return fmt.Errorf("--identity requires a private key path")
+			}
+			if strings.HasPrefix(filepath.ToSlash(identity), "~/") {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return fmt.Errorf("resolve home directory: %w", err)
+				}
+				identity = filepath.Join(home, identity[2:])
+			}
+			identity, err = filepath.Abs(identity)
+			if err != nil {
+				return fmt.Errorf("resolve identity path: %w", err)
+			}
+		}
+
 		log.Debug("Ensuring daemon is running")
 
 		started, err := daemon.EnsureRunning(cmd.Context())
@@ -61,9 +86,11 @@ var connectCmd = &cobra.Command{
 		log.Debug("Preparing to establish a connection", "target", target, "port", sshPort, "user", user, "host", host)
 
 		params := daemon.ConnectParams{
-			User: user,
-			Host: host,
-			Port: sshPort,
+			User:          user,
+			Host:          host,
+			Port:          sshPort,
+			AutoReconnect: autoReconnect,
+			Identity:      identity,
 		}
 
 		log.Info("Connecting over SSH", "host", host, "port", sshPort)
@@ -80,13 +107,16 @@ var connectCmd = &cobra.Command{
 
 		log.Info("Connection successful", "uuid", result.UUID, "elapsed", time.Since(startedAt))
 		fmt.Printf("\n\tYour New Connection: %s", result.ID)
-		fmt.Printf("\n\tUsing tsukiue connection tunnel -id=%s <other_params> to create a tunnel\n\n", result.ID)
+		fmt.Printf("\n\tCreate a tunnel: tsukiue tunnel create %s -L 8080:3000\n\n", result.ID)
 
 		return nil
 	},
 }
 
 func init() {
+	connectCmd.Flags().StringP("identity", "i", "", "SSH private key file (use only this key)")
+	connectCmd.MarkFlagFilename("identity")
+	connectCmd.Flags().BoolVar(&autoReconnect, "auto-reconnect", false, "Reconnect after an unexpected SSH disconnect")
 	connectCmd.Flags().IntVarP(&sshPort, "port", "P", 22, "SSH Connection Port")
 	connectCmd.Flags().StringVarP(&connectionID, "id", "I", "", "SSH Connection ID (auto-generated if omitted)")
 

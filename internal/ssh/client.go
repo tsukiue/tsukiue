@@ -215,6 +215,17 @@ func loadKnownHosts() (ssh.HostKeyCallback, error) {
 // 获取 Private Key，如果 path 为空就尝试获取默认路径
 // 例如 .ssh 目录下的 id_ed25519、id_ecdsa、id_rsa
 func loadPrivateKey(path string) (ssh.AuthMethod, error) {
+	if path != "" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("check identity file: %w", err)
+		}
+
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("identity must be a regular file: %s", path)
+		}
+	}
+
 	paths := []string{path}
 
 	if path == "" {

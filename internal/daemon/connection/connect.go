@@ -2,9 +2,9 @@ package connection
 
 import (
 	"cmp"
+	"context"
 	"slices"
-
-	"golang.org/x/crypto/ssh"
+	"sync"
 )
 
 // StatusTunnel 表示 Tunnel 当前所处的生命周期状态。
@@ -15,6 +15,7 @@ const (
 	StatusTunnelStopped      StatusTunnel = "stopped"
 	StatusTunnelStarting     StatusTunnel = "starting"
 	StatusTunnelRunning      StatusTunnel = "running"
+	StatusTunnelDisconnected StatusTunnel = "disconnected"
 	StatusTunnelWaiting      StatusTunnel = "waiting"
 	StatusTunnelFailed       StatusTunnel = "failed"
 	StatusTunnelReconnecting StatusTunnel = "reconnecting"
@@ -25,29 +26,36 @@ type Tunnel struct {
 	UUID       string
 	Status     StatusTunnel
 	connection *Connection
-	localPort  int
-	remotePort int
+	LocalPort  int
+	RemotePort int
+	run        *tunnelRun
 }
 
 type Connection struct {
-	ID      string
-	UUID    string
-	client  *ssh.Client
-	tunnels map[string]*Tunnel
+	ID        string
+	UUID      string
+	mu        sync.Mutex
+	config    Config
+	state     string
+	lastError string
+	cancel    context.CancelFunc
+	done      chan struct{}
+	session   *session
+	tunnels   map[string]*Tunnel
 }
 
-// Tunnels 返回当前连接下所有 Tunnel 的有序列表副本。
-func (c *Connection) Tunnels() []*Tunnel {
-	if c == nil {
-		return nil
-	}
+// Snapshot 在同一把锁下复制连接和转发状态。
+func (c *Connection) Snapshot() (string, bool, string, []*Tunnel) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	tunnels := make([]*Tunnel, 0, len(c.tunnels))
 	for _, tunnel := range c.tunnels {
 		if tunnel == nil {
 			continue
 		}
-		tunnels = append(tunnels, tunnel)
+		snapshot := *tunnel
+		tunnels = append(tunnels, &snapshot)
 	}
 
 	slices.SortFunc(tunnels, func(a, b *Tunnel) int {
@@ -57,5 +65,14 @@ func (c *Connection) Tunnels() []*Tunnel {
 		return cmp.Compare(a.UUID, b.UUID)
 	})
 
+	return c.state, c.config.AutoReconnect, c.lastError, tunnels
+}
+
+func (c *Connection) Tunnels() []*Tunnel {
+	if c == nil {
+		return nil
+	}
+
+	_, _, _, tunnels := c.Snapshot()
 	return tunnels
 }

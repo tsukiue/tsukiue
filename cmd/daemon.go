@@ -142,7 +142,11 @@ var daemonStatusCmd = &cobra.Command{
 }
 
 func renderDaemonStatus(w io.Writer, status *daemon.DaemonStatus) {
-	fmt.Fprintf(w, "Tsukiue %s %s\n", buildinfo.Version, buildinfo.Codename)
+	fmt.Fprintf(w, "Tsukiue %s %s", buildinfo.Version, buildinfo.Codename)
+	if DebugMode && buildinfo.BuildTime != "" {
+		fmt.Fprintf(w, " (BuildTime: %s)", buildinfo.BuildTime)
+	}
+	fmt.Fprintln(w)
 	fmt.Fprintf(w, "\nDaemon\n")
 	if status == nil {
 		fmt.Fprintln(w, lipgloss.JoinHorizontal(
@@ -190,11 +194,11 @@ func renderDaemonStatus(w io.Writer, status *daemon.DaemonStatus) {
 	}
 
 	for _, conn := range status.Connections {
-		fmt.Fprintf(w, "  %s %s %s %s\n",
+		fmt.Fprintf(w, "  %s %s %s %s %s\n",
 			ui.MutedStyle.Render("ID:"),
 			conn.ID,
 			ui.MutedStyle.Render("UUID:"),
-			fmt.Sprintf("%s...", format.ShortUUID(conn.UUID)),
+			fmt.Sprintf("%s...", format.ShortUUID(conn.UUID)), renderConnectionState(conn.Status),
 		)
 	}
 }
@@ -258,6 +262,7 @@ var daemonServeCmd = &cobra.Command{
 		defer cancel()
 
 		d := daemon.New(cancel)
+		defer d.Close()
 		log.Debug("Initializing daemon router...")
 		router, err := d.NewRouter()
 		if err != nil {

@@ -253,18 +253,18 @@ func TestHandleConnectCreateValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// 合法输入只验证解析结果，避免依赖本机私钥和外部 SSH 服务。
+			if tt.wantErrCode == "" {
+				if _, err := ipc.ParseParams[ConnectParams](tt.params); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
 			resp, _ := router.Dispatch(ctx, ipc.Request{
 				ID:     "connect-1",
 				Method: "daemon.connection.connect",
 				Params: tt.params,
 			})
-
-			if tt.wantErrCode == "" {
-				if resp.Error != nil {
-					t.Fatalf("unexpected error: %+v", resp.Error)
-				}
-				return
-			}
 
 			if resp.Error == nil {
 				t.Fatalf("expected error %q, got success result %s", tt.wantErrCode, string(resp.Result))

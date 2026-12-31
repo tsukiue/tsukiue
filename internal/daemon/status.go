@@ -22,9 +22,12 @@ type TunnelStatus struct {
 
 // DaemonConnectionStatus 描述单个 SSH Connection 及其下属 Tunnel 的状态快照信息。
 type DaemonConnectionStatus struct {
-	ID      string         `json:"id"`
-	UUID    string         `json:"uuid"`
-	Tunnels []TunnelStatus `json:"tunnels"`
+	Status        string         `json:"status"`
+	AutoReconnect bool           `json:"auto_reconnect"`
+	LastError     string         `json:"last_error,omitempty"`
+	ID            string         `json:"id"`
+	UUID          string         `json:"uuid"`
+	Tunnels       []TunnelStatus `json:"tunnels"`
 }
 
 // DaemonStatus 描述后台守护进程当前运行状态的快照信息。
@@ -81,28 +84,46 @@ func buildConnectionStatuses(conns []*connection.Connection) []DaemonConnectionS
 			continue
 		}
 
-		tunnels := conn.Tunnels()
-		tunnelStatuses := make([]TunnelStatus, 0, len(tunnels))
-		for _, tunnel := range tunnels {
-			if tunnel == nil {
-				continue
-			}
+		statuses = append(statuses, connectionStatus(conn))
+	}
+	return statuses
+}
 
-			tunnelStatuses = append(tunnelStatuses, TunnelStatus{
-				ID:     tunnel.ID,
-				UUID:   tunnel.UUID,
-				Status: tunnel.Status,
-			})
+func connectionStatus(conn *connection.Connection) DaemonConnectionStatus {
+	state, auto, lastError, tunnels := conn.Snapshot()
+	tunnelStatuses := make([]TunnelStatus, 0, len(tunnels))
+	for _, tunnel := range tunnels {
+		if tunnel == nil {
+			continue
 		}
 
-		statuses = append(statuses, DaemonConnectionStatus{
-			ID:      conn.ID,
-			UUID:    conn.UUID,
-			Tunnels: tunnelStatuses,
+		tunnelStatuses = append(tunnelStatuses, TunnelStatus{
+			ID:     tunnel.ID,
+			UUID:   tunnel.UUID,
+			Status: tunnel.Status,
 		})
 	}
 
-	return statuses
+	return DaemonConnectionStatus{Status: state, AutoReconnect: auto, LastError: lastError, ID: conn.ID, UUID: conn.UUID, Tunnels: tunnelStatuses}
+}
+
+type ConnectionShowParams struct {
+	Ref string `json:"ref" ipc:"required"`
+}
+
+func (d *Daemon) HandleConnectionShow(_ context.Context, params json.RawMessage) (any, *ipc.RPCError) {
+	query, rpcErr := ipc.ParseParams[ConnectionShowParams](params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if d == nil || d.connections == nil {
+		return nil, &ipc.RPCError{Code: ipc.ErrCodeInternal, Message: "daemon connection manager is not initialized"}
+	}
+	conn, err := d.connections.Resolve(query.Ref)
+	if err != nil {
+		return nil, &ipc.RPCError{Code: ipc.ErrCodeInvalidParams, Message: err.Error()}
+	}
+	return connectionStatus(conn), nil
 }
 
 // HandleStatus 处理 daemon.status 状态查询请求。

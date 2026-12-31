@@ -5,7 +5,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
+
+	"golang.org/x/crypto/ssh"
 
 	"tsukiue/internal/identifier"
 	tsukiuessh "tsukiue/internal/ssh"
@@ -15,14 +18,20 @@ type Manager struct {
 	connections map[string]*Connection
 	mu          sync.RWMutex
 	closing     bool
+	tunnelMu    sync.Mutex // 串行化跨连接查找和增删
 }
 
-// Connect 的 Config，包裹 Host、Port 和 User
+// Config 保存首次连接和后续重连共用的参数。
 type Config struct {
-	User string
-	Host string
-	Port int
-	// TODO: Identity
+	User          string
+	Host          string
+	Port          int
+	AutoReconnect bool
+	Identity      string
+}
+
+func (cfg Config) dial(ctx context.Context) (*ssh.Client, error) {
+	return tsukiuessh.CreateClient(ctx, cfg.Identity, cfg.User, cfg.Host, cfg.Port)
 }
 
 func NewManager() *Manager {
@@ -40,7 +49,7 @@ func (m *Manager) Connect(ctx context.Context, config Config) (*Connection, erro
 		return nil, fmt.Errorf("connection manager is closing")
 	}
 
-	client, err := tsukiuessh.CreateClient(ctx, "", config.User, config.Host, config.Port)
+	client, err := config.dial(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ssh client: %w", err)
 	}
@@ -48,7 +57,7 @@ func (m *Manager) Connect(ctx context.Context, config Config) (*Connection, erro
 	connection := &Connection{
 		ID:      identifier.NewName(),
 		UUID:    identifier.NewUUID(),
-		client:  client,
+		config:  config,
 		tunnels: make(map[string]*Tunnel),
 	}
 
@@ -58,6 +67,7 @@ func (m *Manager) Connect(ctx context.Context, config Config) (*Connection, erro
 		client.Close()
 		return nil, fmt.Errorf("connection manager is closing")
 	}
+	connection.launch(client)
 	m.connections[connection.UUID] = connection
 
 	m.mu.Unlock()
@@ -90,4 +100,42 @@ func (m *Manager) List() []*Connection {
 	})
 
 	return conns
+}
+
+// Resolve 优先匹配完整 UUID，重名时列出可供选择的 UUID。
+func (m *Manager) Resolve(ref string) (*Connection, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if conn := m.connections[ref]; conn != nil {
+		return conn, nil
+	}
+	var match *Connection
+	var ids []string
+	for _, conn := range m.connections {
+		if conn != nil && conn.ID == ref {
+			match = conn
+			ids = append(ids, conn.UUID)
+		}
+	}
+	switch len(ids) {
+	case 0:
+		return nil, fmt.Errorf("connection %q not found", ref)
+	case 1:
+		return match, nil
+	default:
+		slices.Sort(ids)
+		return nil, fmt.Errorf("ambiguous connection ID %q, specify a UUID: %s", ref, strings.Join(ids, ", "))
+	}
+}
+
+// Close 在 IPC 停止接收请求后结束后台会话。
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closing = true
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, conn := range m.List() {
+		wg.Go(conn.Stop)
+	}
+	wg.Wait()
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 	"tsukiue/internal/address"
 	"tsukiue/internal/daemon/connection"
@@ -55,9 +56,17 @@ func (d *Daemon) NewRouter() (*ipc.Router, error) {
 		{method: "daemon.ping", handler: d.HandlePing},
 		{method: "daemon.status", handler: d.HandleStatus},
 		{method: "daemon.stop", handler: d.HandleStop, afterResponse: d.Shutdown},
+		{method: "daemon.connection.start", handler: d.connectionAction(true)},
+		{method: "daemon.connection.stop", handler: d.connectionAction(false)},
+		{method: "daemon.connection.show", handler: d.HandleConnectionShow},
 		{method: "daemon.connection.connect", handler: d.HandleConnectCreate},
 	}
 
+	for _, action := range []string{"create", "list", "show", "start", "stop", "remove"} {
+		if err := router.Register("daemon.tunnel."+action, d.tunnelHandler(action), nil); err != nil {
+			return nil, err
+		}
+	}
 	for _, route := range routes {
 		if err := router.Register(route.method, route.handler, route.afterResponse); err != nil {
 			return nil, fmt.Errorf("register %s handler: %w", route.method, err)
@@ -75,10 +84,11 @@ func (d *Daemon) NewRouter() (*ipc.Router, error) {
 
 // ConnectParams 描述 daemon.connection.connect 请求的连接目标参数。
 type ConnectParams struct {
-	User string `json:"user" ipc:"required"`
-	Host string `json:"host" ipc:"required"`
-	Port int    `json:"port" ipc:"required"`
-	// TODO: 可以在这里加上 Ideneity 的路径，让 connection 支持读取指定的 identity 文件
+	User          string `json:"user" ipc:"required"`
+	Host          string `json:"host" ipc:"required"`
+	Port          int    `json:"port" ipc:"required"`
+	AutoReconnect bool   `json:"auto_reconnect,omitempty"`
+	Identity      string `json:"identity,omitempty"`
 }
 
 type ConnectResult struct {
@@ -88,6 +98,9 @@ type ConnectResult struct {
 
 // Validate 分别校验 User、Host 和 Port 的合法性。
 func (p ConnectParams) Validate() error {
+	if p.Identity != "" && !filepath.IsAbs(p.Identity) {
+		return fmt.Errorf("identity path must be absolute")
+	}
 	if err := address.ValidateUser(p.User); err != nil {
 		return fmt.Errorf("invalid user: %w", err)
 	}
@@ -124,9 +137,11 @@ func (d *Daemon) HandleConnectCreate(
 
 	startedAt := time.Now()
 	connection, err := d.connections.Connect(ctx, connection.Config{
-		Host: connectParams.Host,
-		Port: connectParams.Port,
-		User: connectParams.User,
+		Host:          connectParams.Host,
+		Port:          connectParams.Port,
+		User:          connectParams.User,
+		AutoReconnect: connectParams.AutoReconnect,
+		Identity:      connectParams.Identity,
 	})
 	if err != nil {
 		log.Warn("SSH connection failed", "host", connectParams.Host, "port", connectParams.Port, "elapsed", time.Since(startedAt), "err", err)
@@ -165,4 +180,29 @@ func (d *Daemon) HandleStop(
 	}
 
 	return "stopping", nil
+}
+
+func (d *Daemon) Close() {
+	d.connections.Close()
+}
+
+func (d *Daemon) connectionAction(start bool) ipc.Handler {
+	return func(_ context.Context, params json.RawMessage) (any, *ipc.RPCError) {
+		query, rpcErr := ipc.ParseParams[ConnectionShowParams](params)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		conn, err := d.connections.Resolve(query.Ref)
+		if err != nil {
+			return nil, &ipc.RPCError{Code: ipc.ErrCodeInvalidParams, Message: err.Error()}
+		}
+		if start {
+			if err := conn.Start(); err != nil {
+				return nil, &ipc.RPCError{Code: ipc.ErrCodeInvalidRequest, Message: err.Error()}
+			}
+		} else {
+			conn.Stop()
+		}
+		return connectionStatus(conn), nil
+	}
 }
