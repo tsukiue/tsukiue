@@ -208,6 +208,12 @@ func (c *Connection) serve(ctx context.Context, client *ssh.Client) error {
 	}
 	c.mu.Unlock()
 
+	// 探测只属于当前 SSH 会话，重连前等待旧探测退出。
+	keepaliveDone := make(chan error, 1)
+	go func() {
+		keepaliveDone <- keepAlive(sessionCtx, client, 30*time.Second, 30*time.Second)
+	}()
+
 	err := client.Wait()
 	stop()
 	c.mu.Lock()
@@ -217,6 +223,11 @@ func (c *Connection) serve(ctx context.Context, client *ssh.Client) error {
 	client.Close()
 	active.workers.Wait()
 	active.channels.Wait()
+
+	if probeErr := <-keepaliveDone; probeErr != nil {
+		return probeErr
+	}
+
 	return err
 }
 
