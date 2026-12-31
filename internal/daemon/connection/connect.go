@@ -36,6 +36,9 @@ type Connection struct {
 	UUID      string
 	mu        sync.Mutex
 	config    Config
+	file      string
+	enabled   bool
+	removed   bool
 	state     string
 	lastError string
 	cancel    context.CancelFunc

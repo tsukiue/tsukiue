@@ -43,12 +43,43 @@ func init() {
 	}
 
 	show.Flags().BoolVar(&outputJSON, "json", false, "Output connection details as JSON")
-	group.AddCommand(show)
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List all SSH connections",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var status daemon.DaemonStatus
+			if err := ipc.Call(cmd.Context(), "daemon.status", nil, &status); err != nil {
+				return fmt.Errorf("failed to list connections: %w", err)
+			}
+			out := cmd.OutOrStdout()
 
-	for _, action := range []string{"start", "stop"} {
+			asJSON, _ := cmd.Flags().GetBool("json")
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(status.Connections)
+			}
+			fmt.Fprintf(out, "Tsukiue %s %s\n\nConnections\n", buildinfo.Version, buildinfo.Codename)
+			if len(status.Connections) == 0 {
+				fmt.Fprintln(out, "  "+ui.MutedStyle.Render("None"))
+			}
+			for i, conn := range status.Connections {
+				if i > 0 {
+					fmt.Fprintln(out)
+				}
+				renderConnectionSummary(out, conn)
+			}
+			return nil
+		},
+	}
+	list.Flags().Bool("json", false, "Output connections as JSON")
+	group.AddCommand(list, show)
+
+	for _, action := range []string{"start", "stop", "remove"} {
 		group.AddCommand(&cobra.Command{
 			Use:   action + " <id-or-uuid>",
-			Short: map[string]string{"start": "Start a saved SSH connection", "stop": "Stop SSH and retain the connection"}[action],
+			Short: map[string]string{"start": "Start a saved SSH connection", "stop": "Stop SSH and retain the connection", "remove": "Delete the connection and its saved tunnels"}[action],
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				var status daemon.DaemonConnectionStatus
@@ -57,17 +88,20 @@ func init() {
 					return err
 				}
 
+				if action == "remove" {
+					fmt.Fprintf(cmd.OutOrStdout(), "Removed connection %s (%s)\n", status.ID, status.UUID)
+					return nil
+				}
 				renderConnectionStatus(cmd.OutOrStdout(), status)
 				return nil
 			},
 		})
 	}
+	group.AddCommand(newRenameCommand("connection"))
 	rootCmd.AddCommand(group)
 }
 
-func renderConnectionStatus(w io.Writer, status daemon.DaemonConnectionStatus) {
-	fmt.Fprintf(w, "Tsukiue %s %s\n", buildinfo.Version, buildinfo.Codename)
-	fmt.Fprintln(w, "\nConnection")
+func renderConnectionSummary(w io.Writer, status daemon.DaemonConnectionStatus) {
 	fmt.Fprintln(w, ui.LabelStyle.Render("ID")+ui.ValueStyle.Render(status.ID))
 	fmt.Fprintln(w, ui.LabelStyle.Render("UUID")+status.UUID)
 	fmt.Fprintln(w, ui.LabelStyle.Render("Status")+renderConnectionState(status.Status))
@@ -76,6 +110,12 @@ func renderConnectionStatus(w io.Writer, status daemon.DaemonConnectionStatus) {
 		fmt.Fprintln(w, ui.LabelStyle.Render("Last error")+ui.ErrorStyle.Render(status.LastError))
 	}
 	fmt.Fprintf(w, "%s%d\n", ui.LabelStyle.Render("Tunnels"), len(status.Tunnels))
+}
+
+func renderConnectionStatus(w io.Writer, status daemon.DaemonConnectionStatus) {
+	fmt.Fprintf(w, "Tsukiue %s %s\n", buildinfo.Version, buildinfo.Codename)
+	fmt.Fprintln(w, "\nConnection")
+	renderConnectionSummary(w, status)
 
 	fmt.Fprintln(w, "\nTunnels")
 	if len(status.Tunnels) == 0 {

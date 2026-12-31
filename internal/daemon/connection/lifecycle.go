@@ -24,6 +24,9 @@ func (c *Connection) Start() error {
 		return fmt.Errorf("connection is %s", c.state)
 	}
 
+	if err := c.setEnabledLocked(true); err != nil {
+		return err
+	}
 	c.launch(nil)
 	return nil
 }
@@ -43,8 +46,34 @@ func (c *Connection) launch(client *ssh.Client) {
 	go c.run(ctx, client)
 }
 
+func (c *Connection) setEnabledLocked(enabled bool) error {
+	old := c.enabled
+	c.enabled = enabled
+	if err := c.saveLocked(); err != nil {
+		c.enabled = old
+		return err
+	}
+	return nil
+}
+
+// Disable 记录用户主动停止；daemon 退出时仅调用 Stop。
+func (c *Connection) Disable() error {
+	c.mu.Lock()
+	if err := c.setEnabledLocked(false); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.stopLocked()
+	return nil
+}
+
 func (c *Connection) Stop() {
 	c.mu.Lock()
+	c.stopLocked()
+}
+
+// stopLocked 在等待运行协程前释放锁。
+func (c *Connection) stopLocked() {
 	done := c.done
 
 	if done == nil {
@@ -78,7 +107,7 @@ func (c *Connection) run(ctx context.Context, client *ssh.Client) {
 	}()
 
 	cfg := c.config
-	retrying := false
+	retrying := client == nil && cfg.AutoReconnect
 	delay := time.Second
 
 	for {

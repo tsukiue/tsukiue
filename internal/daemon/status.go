@@ -15,9 +15,11 @@ import (
 
 // TunnelStatus 描述单个 Tunnel 的状态快照信息。
 type TunnelStatus struct {
-	ID     string                  `json:"id"`
-	UUID   string                  `json:"uuid"`
-	Status connection.StatusTunnel `json:"status"`
+	LocalPort  int                     `json:"local_port"`
+	RemotePort int                     `json:"remote_port"`
+	ID         string                  `json:"id"`
+	UUID       string                  `json:"uuid"`
+	Status     connection.StatusTunnel `json:"status"`
 }
 
 // DaemonConnectionStatus 描述单个 SSH Connection 及其下属 Tunnel 的状态快照信息。
@@ -98,13 +100,15 @@ func connectionStatus(conn *connection.Connection) DaemonConnectionStatus {
 		}
 
 		tunnelStatuses = append(tunnelStatuses, TunnelStatus{
-			ID:     tunnel.ID,
-			UUID:   tunnel.UUID,
-			Status: tunnel.Status,
+			ID:         tunnel.ID,
+			UUID:       tunnel.UUID,
+			Status:     tunnel.Status,
+			LocalPort:  tunnel.LocalPort,
+			RemotePort: tunnel.RemotePort,
 		})
 	}
 
-	return DaemonConnectionStatus{Status: state, AutoReconnect: auto, LastError: lastError, ID: conn.ID, UUID: conn.UUID, Tunnels: tunnelStatuses}
+	return DaemonConnectionStatus{Status: state, AutoReconnect: auto, LastError: lastError, ID: conn.Name(), UUID: conn.UUID, Tunnels: tunnelStatuses}
 }
 
 type ConnectionShowParams struct {

@@ -81,6 +81,30 @@ func TestSessionLifecycle(t *testing.T) {
 			return nil
 		}
 	}
+	stateDir := t.TempDir()
+	manager := NewManager()
+	if err := manager.Restore(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{User: "test", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}
+	original, err := manager.Connect(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next()
+	manager.Close()
+	restored := NewManager()
+	if err := restored.Restore(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	next()
+	recovered, err := restored.Resolve(original.UUID)
+	if err != nil || recovered.ID != original.ID {
+		t.Fatalf("could not restore connection: %v", err)
+	}
+	restored.Close()
+
 	for _, auto := range []bool{false, true} {
 		c := &Connection{config: Config{User: "test", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, AutoReconnect: auto},
 			tunnels: map[string]*Tunnel{"a": {ID: "a", Status: StatusTunnelWaiting}, "b": {ID: "b", Status: StatusTunnelStopped}}}
@@ -186,6 +210,16 @@ func checkForwarding(t *testing.T, c *Connection) {
 		}
 	}
 	echo()
+	if _, err := m.RenameConnection("parent", "new-parent"); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := m.RenameTunnel(info.UUID, "new-tunnel")
+	if err != nil || renamed.UUID != info.UUID {
+		t.Fatal(renamed, err)
+	}
+	info.ID = renamed.ID
+	echo()
+
 	if _, err := m.TunnelAction(info.ID, "stop", "graceful", 0); err != nil {
 		t.Fatal(err)
 	}

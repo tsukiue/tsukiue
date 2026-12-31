@@ -200,6 +200,20 @@ func renderDaemonStatus(w io.Writer, status *daemon.DaemonStatus) {
 			ui.MutedStyle.Render("UUID:"),
 			fmt.Sprintf("%s...", format.ShortUUID(conn.UUID)), renderConnectionState(conn.Status),
 		)
+		for i, tunnel := range conn.Tunnels {
+			branch := "├─"
+			if i == len(conn.Tunnels)-1 {
+				branch = "└─"
+			}
+			forward := ""
+			if tunnel.LocalPort > 0 && tunnel.RemotePort > 0 {
+				forward = fmt.Sprintf("%d → %d  ", tunnel.LocalPort, tunnel.RemotePort)
+			}
+			fmt.Fprintf(w, "    %s %s  %s  %s%s\n",
+				ui.MutedStyle.Render(branch), ui.ValueStyle.Render(tunnel.ID),
+				ui.MutedStyle.Render(format.ShortUUID(tunnel.UUID)+"..."),
+				forward, renderTunnelStatus(tunnel.Status))
+		}
 	}
 }
 
@@ -263,6 +277,9 @@ var daemonServeCmd = &cobra.Command{
 
 		d := daemon.New(cancel)
 		defer d.Close()
+		if err := d.Restore(); err != nil {
+			return fmt.Errorf("restore connections: %w", err)
+		}
 		log.Debug("Initializing daemon router...")
 		router, err := d.NewRouter()
 		if err != nil {

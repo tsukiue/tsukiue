@@ -27,9 +27,12 @@ func (c *Connection) tunnelInfo(t *Tunnel) TunnelInfo {
 func (m *Manager) ListTunnels() []TunnelInfo {
 	out := make([]TunnelInfo, 0)
 	for _, c := range m.List() {
-		for _, t := range c.Tunnels() {
+		tunnels := c.Tunnels()
+		c.mu.Lock()
+		for _, t := range tunnels {
 			out = append(out, c.tunnelInfo(t))
 		}
+		c.mu.Unlock()
 	}
 	return out
 }
@@ -87,6 +90,13 @@ func (m *Manager) CreateTunnel(ref string, local, remote int) (TunnelInfo, error
 	c.mu.Lock()
 
 	c.tunnels[t.UUID] = t
+	t.Status = StatusTunnelWaiting
+	if err := c.saveLocked(); err != nil {
+		delete(c.tunnels, t.UUID)
+		c.mu.Unlock()
+		m.tunnelMu.Unlock()
+		return TunnelInfo{}, err
+	}
 	c.startTunnelLocked(t)
 
 	run := t.run
@@ -120,23 +130,37 @@ func (m *Manager) TunnelAction(ref, action, policy string, timeout time.Duration
 	}
 
 	c.mu.Lock()
-	// 删除先从集合移除，后续清理无需占用全局查找锁。
-	if action == "remove" {
+	if action == "start" && t.run != nil {
+		state := t.Status
+		c.mu.Unlock()
+		m.tunnelMu.Unlock()
+		return TunnelInfo{}, fmt.Errorf("tunnel is %s", state)
+	}
+	old := t.Status
+	switch action {
+	case "start":
+		t.Status = StatusTunnelWaiting
+	case "stop":
+		t.Status = StatusTunnelStopped
+	case "remove":
 		delete(c.tunnels, t.UUID)
 	}
-
+	if action != "show" {
+		err = c.saveLocked()
+		t.Status = old
+		if err != nil {
+			c.tunnels[t.UUID] = t
+			c.mu.Unlock()
+			m.tunnelMu.Unlock()
+			return TunnelInfo{}, err
+		}
+	}
 	m.tunnelMu.Unlock()
 	run := t.run
 
 	switch action {
 	case "show":
 	case "start":
-		if run != nil {
-			state := t.Status
-			c.mu.Unlock()
-			return TunnelInfo{}, fmt.Errorf("tunnel is %s", state)
-		}
-
 		c.startTunnelLocked(t)
 		run = t.run
 		c.mu.Unlock()

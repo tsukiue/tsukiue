@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 )
 
 type Manager struct {
+	directory   string
 	connections map[string]*Connection
 	mu          sync.RWMutex
 	closing     bool
@@ -23,11 +25,11 @@ type Manager struct {
 
 // Config 保存首次连接和后续重连共用的参数。
 type Config struct {
-	User          string
-	Host          string
-	Port          int
-	AutoReconnect bool
-	Identity      string
+	User          string `json:"user"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	AutoReconnect bool   `json:"auto_reconnect"`
+	Identity      string `json:"identity"`
 }
 
 func (cfg Config) dial(ctx context.Context) (*ssh.Client, error) {
@@ -66,6 +68,15 @@ func (m *Manager) Connect(ctx context.Context, config Config) (*Connection, erro
 		m.mu.Unlock()
 		client.Close()
 		return nil, fmt.Errorf("connection manager is closing")
+	}
+	connection.enabled = true
+	if m.directory != "" {
+		connection.file = filepath.Join(m.directory, connection.UUID+".json")
+		if err := connection.saveLocked(); err != nil {
+			m.mu.Unlock()
+			client.Close()
+			return nil, err
+		}
 	}
 	connection.launch(client)
 	m.connections[connection.UUID] = connection
@@ -106,6 +117,10 @@ func (m *Manager) List() []*Connection {
 func (m *Manager) Resolve(ref string) (*Connection, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.resolveLocked(ref)
+}
+
+func (m *Manager) resolveLocked(ref string) (*Connection, error) {
 	if conn := m.connections[ref]; conn != nil {
 		return conn, nil
 	}

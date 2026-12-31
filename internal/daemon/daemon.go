@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 	"tsukiue/internal/address"
@@ -56,8 +57,11 @@ func (d *Daemon) NewRouter() (*ipc.Router, error) {
 		{method: "daemon.ping", handler: d.HandlePing},
 		{method: "daemon.status", handler: d.HandleStatus},
 		{method: "daemon.stop", handler: d.HandleStop, afterResponse: d.Shutdown},
-		{method: "daemon.connection.start", handler: d.connectionAction(true)},
-		{method: "daemon.connection.stop", handler: d.connectionAction(false)},
+		{method: "daemon.connection.rename", handler: renameHandler(d.connections.RenameConnection)},
+		{method: "daemon.tunnel.rename", handler: renameHandler(d.connections.RenameTunnel)},
+		{method: "daemon.connection.remove", handler: d.connectionAction("remove")},
+		{method: "daemon.connection.start", handler: d.connectionAction("start")},
+		{method: "daemon.connection.stop", handler: d.connectionAction("stop")},
 		{method: "daemon.connection.show", handler: d.HandleConnectionShow},
 		{method: "daemon.connection.connect", handler: d.HandleConnectCreate},
 	}
@@ -151,9 +155,10 @@ func (d *Daemon) HandleConnectCreate(
 		}
 	}
 
-	log.Info("Connection registered", "id", connection.ID, "uuid", connection.UUID,
+	id := connection.Name()
+	log.Info("Connection registered", "id", id, "uuid", connection.UUID,
 		"host", connectParams.Host, "port", connectParams.Port, "elapsed", time.Since(startedAt))
-	return &ConnectResult{ID: connection.ID, UUID: connection.UUID}, nil
+	return &ConnectResult{ID: id, UUID: connection.UUID}, nil
 }
 
 // HandlePing 处理 daemon.ping 健康检查请求。
@@ -186,7 +191,7 @@ func (d *Daemon) Close() {
 	d.connections.Close()
 }
 
-func (d *Daemon) connectionAction(start bool) ipc.Handler {
+func (d *Daemon) connectionAction(action string) ipc.Handler {
 	return func(_ context.Context, params json.RawMessage) (any, *ipc.RPCError) {
 		query, rpcErr := ipc.ParseParams[ConnectionShowParams](params)
 		if rpcErr != nil {
@@ -196,13 +201,44 @@ func (d *Daemon) connectionAction(start bool) ipc.Handler {
 		if err != nil {
 			return nil, &ipc.RPCError{Code: ipc.ErrCodeInvalidParams, Message: err.Error()}
 		}
-		if start {
-			if err := conn.Start(); err != nil {
-				return nil, &ipc.RPCError{Code: ipc.ErrCodeInvalidRequest, Message: err.Error()}
-			}
-		} else {
-			conn.Stop()
+		switch action {
+		case "start":
+			err = conn.Start()
+		case "stop":
+			err = conn.Disable()
+		case "remove":
+			err = d.connections.Remove(conn)
+		}
+		if err != nil {
+			return nil, &ipc.RPCError{Code: ipc.ErrCodeInternal, Message: err.Error()}
 		}
 		return connectionStatus(conn), nil
+	}
+}
+
+func (d *Daemon) Restore() error {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	return d.connections.Restore(filepath.Join(dir, "tsukiue", "connections"))
+}
+
+type RenameParams struct {
+	Ref string `json:"ref" ipc:"required"`
+	ID  string `json:"id" ipc:"required"`
+}
+
+func renameHandler(rename func(string, string) (connection.RenameResult, error)) ipc.Handler {
+	return func(_ context.Context, params json.RawMessage) (any, *ipc.RPCError) {
+		p, rpcErr := ipc.ParseParams[RenameParams](params)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		result, err := rename(p.Ref, p.ID)
+		if err != nil {
+			return nil, &ipc.RPCError{Code: ipc.ErrCodeInvalidParams, Message: err.Error()}
+		}
+		return result, nil
 	}
 }

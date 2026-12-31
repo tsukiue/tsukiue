@@ -42,6 +42,7 @@ func init() {
 
 		group.AddCommand(cmd)
 	}
+	group.AddCommand(newRenameCommand("tunnel"))
 	rootCmd.AddCommand(group)
 }
 
