@@ -14,8 +14,6 @@ import (
 	"github.com/charmbracelet/log"
 )
 
-const defaultConnTimeout = 5 * time.Second
-
 func Serve(ctx context.Context, listener net.Listener, router *Router) error {
 	if listener == nil {
 		return errors.New("listener must not be nil")
@@ -73,7 +71,9 @@ func handleConn(ctx context.Context, conn net.Conn, router *Router) {
 		return
 	}
 
-	connCtx, cancel := context.WithTimeout(ctx, defaultConnTimeout)
+	// 解码前无法判断方法，先限制读取请求的时间。
+	acceptedAt := time.Now()
+	connCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
 	defer cancel()
 
 	// ctx 取消时主动关闭已建立的连接，打断阻塞中的读写操作
@@ -100,6 +100,19 @@ func handleConn(ctx context.Context, conn net.Conn, router *Router) {
 	if err := codec.Decode(&req); err != nil {
 		handleDecodeError(ctx, connCtx, codec, req.ID, err)
 		return
+	}
+
+	// 从接收连接时开始计时。给服务端写回和客户端接收各留一秒。
+	if timeout := callTimeout(req.Method); timeout > defaultTimeout {
+		cancel()
+		handlerCtx, stopHandler := context.WithDeadline(ctx, acceptedAt.Add(timeout-2*time.Second))
+		defer stopHandler()
+
+		connCtx = handlerCtx
+		if err := conn.SetWriteDeadline(acceptedAt.Add(timeout - time.Second)); err != nil {
+			log.Error("Failed to update IPC response deadline", "err", err)
+			return
+		}
 	}
 
 	log.Debug("Dispatching IPC request", "id", req.ID, "method", req.Method)

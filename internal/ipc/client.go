@@ -7,12 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"time"
 
 	"github.com/charmbracelet/log"
 )
-
-const defaultCallTimeout = 5 * time.Second
 
 // Call 向 daemon 发起一次 IPC RPC 调用，并将返回的 Result 反序列化到 result。
 // 若调用方不关心返回值，result 可传 nil；若服务端返回结构化业务错误，将直接返回 *RPCError。
@@ -55,7 +52,7 @@ func Call(
 
 	log.Debug("Calling daemon IPC", "id", req.ID, "method", req.Method)
 
-	ctx, cancel := context.WithTimeout(ctx, defaultCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, callTimeout(method))
 	defer cancel()
 
 	conn, err := Dial(ctx)
